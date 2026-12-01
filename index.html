@@ -5299,6 +5299,8 @@ function renderRrhhNovedades(){
   const mesActual = mesActualStr();
   const mesesSet = new Set(data.rrhhEventuales.map(v=>v.mes));
   mesesSet.add(mesActual);
+  /* siempre ofrecer los 3 meses anteriores, para cargar novedades del mes que recién cerró */
+  { const h = new Date(); for(let i=1;i<=3;i++){ const d = new Date(h.getFullYear(), h.getMonth()-i, 1); mesesSet.add(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-01'); } }
   const meses = Array.from(mesesSet).sort().reverse();
   if(!filtroRrhhNovedadesMesVal || !meses.includes(filtroRrhhNovedadesMesVal)) filtroRrhhNovedadesMesVal = mesActual;
   const sel = document.getElementById('filtroRrhhNovedadesMes');
