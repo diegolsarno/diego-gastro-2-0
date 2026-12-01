@@ -1043,6 +1043,8 @@
           <label style="display:flex; align-items:center; gap:4px; font-size:12.5px;">Aumento % <input id="rrhhLiqAumento" type="number" step="0.01" style="width:70px;"></label>
           <button class="btn secondary small" id="btnGuardarParametrosMes">Guardar parámetros</button>
           <button class="btn" id="btnCalcularLiquidacion">Calcular mes</button>
+          <button class="btn secondary small" onclick="abrirConfigRecibo()" title="Datos del empleador y porcentajes de descuentos">⚙ Datos del recibo</button>
+          <button class="btn secondary small" onclick="generarRecibos(null)" title="Genera los recibos de todos los empleados del mes">🧾 Recibos del mes</button>
         </div>
       </div>
       <div class="table-scroll">
@@ -5417,7 +5419,7 @@ function renderRrhhLiquidacion(){
     const cash = totalMesCalc - (ev.adelantos||0) - recibo + redondeo;
     tl.ant+=totalAnterior; tl.ipc+=ipcMonto; tl.aum+=aumentoMonto; tl.he+=c.he; tl.fer+=c.fer; tl.aus+=c.aus; tl.total+=totalMesCalc; tl.adel+=(ev.adelantos||0); tl.recibo+=recibo; tl.red+=redondeo; tl.cash+=cash; if(stored && stored.pagado) tl.pag++;
     return `<tr>
-      <td>${escapeHtml(e.apellido)}</td><td>${escapeHtml(e.nombre)}</td>
+      <td>${escapeHtml(e.apellido)}</td><td>${escapeHtml(e.nombre)} <button class="btn secondary small" style="padding:1px 6px;" title="Recibo de sueldo (PDF)" onclick="generarRecibos('${e.id}')">🧾</button></td>
       <td class="muted">${fmt(totalAnterior)}</td>
       <td class="muted">${fmt(ipcMonto)}</td>
       <td class="muted">${fmt(aumentoMonto)}</td>
@@ -5474,6 +5476,128 @@ document.getElementById('btnCalcularLiquidacion').addEventListener('click', asyn
     await loadAll();
   }catch(e){ alert('Error calculando la liquidación: ' + e.message); }
 });
+/* ---------- Recibos de sueldo (imprimir / guardar como PDF) ---------- */
+const RECIBO_DEF = {razon:'', cuit:'', domicilio:'', lugar:'', convenio:'CCT 389/04 (UTHGRA - FEHGRA)', jub:11, pami:3, os:3, sind:2};
+function reciboCfg(){
+  try{ return {...RECIBO_DEF, ...JSON.parse(localStorage.getItem('reciboCfg_'+currentProyecto.id)||'{}')}; }catch(e){ return {...RECIBO_DEF}; }
+}
+function abrirConfigRecibo(){
+  const c = reciboCfg();
+  const campos = [['razon','Razón social del empleador','text'],['cuit','CUIT del empleador','text'],['domicilio','Domicilio del empleador','text'],['lugar','Lugar de pago (ciudad)','text'],['convenio','Convenio colectivo','text'],['jub','Jubilación %','number'],['pami','Ley 19.032 (PAMI) %','number'],['os','Obra social %','number'],['sind','Sindicato (UTHGRA) %','number']];
+  const ov = document.createElement('div');
+  ov.id = 'ovReciboCfg';
+  ov.style.cssText = 'position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:9999;display:flex;align-items:center;justify-content:center;';
+  ov.innerHTML = `<div style="background:#fff;color:#1a1d24;padding:20px;border-radius:12px;width:min(480px,92vw);max-height:90vh;overflow:auto;">
+    <h3 style="margin:0 0 4px;">Datos del recibo</h3>
+    <div style="font-size:12px;color:#666;margin-bottom:12px;">Se guardan en este navegador. Los porcentajes son editables: confirmalos con tu contador.</div>
+    ${campos.map(([k,l,t])=>`<label style="display:block;font-size:12.5px;margin:8px 0 2px;">${l}</label><input data-k="${k}" type="${t}" ${t==='number'?'step="0.01"':''} value="${escapeHtml(String(c[k]))}" style="width:100%;padding:7px;border:1px solid #ccc;border-radius:6px;box-sizing:border-box;">`).join('')}
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px;">
+      <button class="btn secondary" onclick="document.getElementById('ovReciboCfg').remove()">Cancelar</button>
+      <button class="btn" onclick="guardarConfigRecibo()">Guardar</button>
+    </div></div>`;
+  document.body.appendChild(ov);
+}
+function guardarConfigRecibo(){
+  const ov = document.getElementById('ovReciboCfg'); if(!ov) return;
+  const c = {};
+  ov.querySelectorAll('input[data-k]').forEach(i=>{ c[i.dataset.k] = i.type==='number' ? (Number(i.value)||0) : i.value.trim(); });
+  try{ localStorage.setItem('reciboCfg_'+currentProyecto.id, JSON.stringify(c)); }catch(e){ alert('No se pudo guardar en este navegador.'); }
+  ov.remove();
+}
+function numLetras(n){
+  const U=['','uno','dos','tres','cuatro','cinco','seis','siete','ocho','nueve','diez','once','doce','trece','catorce','quince','dieciséis','diecisiete','dieciocho','diecinueve','veinte','veintiuno','veintidós','veintitrés','veinticuatro','veinticinco','veintiséis','veintisiete','veintiocho','veintinueve'];
+  const D=['','','','treinta','cuarenta','cincuenta','sesenta','setenta','ochenta','noventa'];
+  const C=['','ciento','doscientos','trescientos','cuatrocientos','quinientos','seiscientos','setecientos','ochocientos','novecientos'];
+  const b = x=>{
+    if(x===0) return ''; if(x===100) return 'cien';
+    const c=Math.floor(x/100), r=x%100; let s='';
+    if(c) s += C[c] + (r?' ':'');
+    if(r<30) s += U[r]; else { const d=Math.floor(r/10), u=r%10; s += D[d] + (u?' y '+U[u]:''); }
+    return s;
+  };
+  const apo = s=>s.replace(/veintiuno$/,'veintiún').replace(/uno$/,'un');
+  n = Math.floor(n); if(n===0) return 'cero';
+  const mill=Math.floor(n/1e6), mil=Math.floor((n%1e6)/1e3), res=n%1e3; let s='';
+  if(mill) s += (mill===1 ? 'un millón' : apo(b(mill))+' millones') + ' ';
+  if(mil) s += (mil===1 ? 'mil' : apo(b(mil))+' mil') + ' ';
+  if(res) s += b(res);
+  return s.trim();
+}
+function reciboHtml(e, mes, cfg, copia){
+  const MESES = ['Enero','Febrero','Marzo','Abril','Mayo','Junio','Julio','Agosto','Septiembre','Octubre','Noviembre','Diciembre'];
+  const [Y,M] = mes.split('-').map(Number);
+  const c = calcLiq(e.id, mes), ev = c.ev;
+  const m = v=>'$ ' + Number(v||0).toLocaleString('es-AR',{minimumFractionDigits:2,maximumFractionDigits:2});
+  /* antigüedad a fin del período */
+  let antig = '-';
+  if(e.fechaIngreso){
+    const fi = new Date(e.fechaIngreso+'T00:00:00'), fin = new Date(Y, M, 0);
+    let a = fin.getFullYear()-fi.getFullYear(), me = fin.getMonth()-fi.getMonth();
+    if(fin.getDate() < fi.getDate()) me--; if(me<0){ a--; me+=12; }
+    antig = `${a} año${a===1?'':'s'}` + (me?` y ${me} mes${me===1?'':'es'}`:'');
+  }
+  const fIng = e.fechaIngreso ? e.fechaIngreso.split('-').reverse().join('/') : '-';
+  const hab = [['Sueldo básico y adicionales de convenio (incluye antigüedad)', '', c.base]];
+  if(c.he) hab.push([`Horas extra`, ev.horasExtra, c.he]);
+  if(c.fer) hab.push([`Feriados trabajados`, ev.feriados, c.fer]);
+  if(c.plus) hab.push(['Plus vacacional','',c.plus]);
+  const remun = c.base + c.he + c.fer - c.aus + c.plus;
+  const desc = [];
+  if(c.aus) desc.push(['Ausencias', ev.ausencias, c.aus]);
+  const ap = (l,p)=>desc.push([`${l}`, p+'%', remun*p/100]);
+  if(cfg.jub) ap('Jubilación', cfg.jub);
+  if(cfg.pami) ap('Ley 19.032 (PAMI)', cfg.pami);
+  if(cfg.os) ap('Obra social', cfg.os);
+  if(cfg.sind) ap('Sindicato (UTHGRA)', cfg.sind);
+  const ded = desc.filter(d=>d[0]!=='Ausencias').reduce((a,d)=>a+d[2],0);
+  const adel = ev.adelantos||0;
+  if(adel) desc.push(['Adelanto de sueldo','',adel]);
+  const bruto = hab.reduce((a,h)=>a+h[2],0);
+  const totDesc = desc.reduce((a,d)=>a+d[2],0);
+  const neto = bruto - totDesc;
+  const ent = Math.floor(neto), cent = Math.round((neto-ent)*100);
+  const letras = numLetras(ent) + ' pesos' + (cent? ' con ' + String(cent).padStart(2,'0') + '/100' : '');
+  const fila = (l,q,v)=>`<tr><td>${escapeHtml(l)}</td><td class="c">${q===''?'':escapeHtml(String(q))}</td><td class="r">${m(v)}</td></tr>`;
+  return `<div class="rec">
+    <div class="top"><div><b>${escapeHtml(cfg.razon)}</b><br>CUIT: ${escapeHtml(cfg.cuit)}<br>${escapeHtml(cfg.domicilio)}</div>
+      <div class="r"><b>RECIBO DE HABERES</b><br>Período: ${MESES[M-1]} ${Y}<br><span class="cp">${copia}</span></div></div>
+    <table class="emp"><tr><td><b>Empleado:</b> ${escapeHtml(e.apellido)} ${escapeHtml(e.nombre)}</td><td><b>CUIL:</b> ${escapeHtml(e.cuil||'-')}</td></tr>
+      <tr><td><b>Categoría / puesto:</b> ${escapeHtml(e.puesto||'-')}</td><td><b>Convenio:</b> ${escapeHtml(cfg.convenio)}</td></tr>
+      <tr><td><b>Fecha de ingreso:</b> ${fIng}</td><td><b>Antigüedad:</b> ${antig}</td></tr></table>
+    <table class="det"><thead><tr><th>Concepto</th><th>Cant./%</th><th class="r">Importe</th></tr></thead><tbody>
+      <tr class="sec"><td colspan="3">HABERES</td></tr>${hab.map(h=>fila(...h)).join('')}
+      <tr class="tot"><td colspan="2">Total haberes</td><td class="r">${m(bruto)}</td></tr>
+      <tr class="sec"><td colspan="3">DESCUENTOS</td></tr>${desc.map(d=>fila(...d)).join('')}
+      <tr class="tot"><td colspan="2">Total descuentos</td><td class="r">${m(totDesc)}</td></tr>
+      <tr class="neto"><td colspan="2">NETO A COBRAR</td><td class="r">${m(neto)}</td></tr></tbody></table>
+    <div class="letras">Son pesos: ${escapeHtml(letras)}.</div>
+    <div class="pie">Lugar y fecha de pago: ${escapeHtml(cfg.lugar)}, ____ / ____ / ________ &nbsp;·&nbsp; Recibí conforme el importe neto de este recibo y duplicado.</div>
+    <div class="firmas"><div>_______________________<br>Firma del empleador</div><div>_______________________<br>Firma del empleado</div></div>
+  </div>`;
+}
+function generarRecibos(empleadoId){
+  const cfg = reciboCfg();
+  if(!cfg.razon || !cfg.cuit){ alert('Primero completá los datos del empleador (razón social y CUIT).'); abrirConfigRecibo(); return; }
+  const mes = filtroRrhhLiqMesVal;
+  const emps = data.empleados.filter(e=> empleadoId ? e.id===empleadoId : e.activo).slice().sort((a,b)=>(a.apellido||'').localeCompare(b.apellido||''));
+  if(!emps.length) return;
+  const css = `@page{size:A4;margin:8mm} body{font-family:Arial,sans-serif;font-size:11px;color:#111;margin:0}
+   .pag{page-break-after:always;height:281mm;display:flex;flex-direction:column;justify-content:space-between}
+   .rec{border:1px solid #333;padding:8px 10px;height:136mm;box-sizing:border-box;display:flex;flex-direction:column}
+   .top{display:flex;justify-content:space-between;border-bottom:1px solid #333;padding-bottom:5px;margin-bottom:5px}
+   .r{text-align:right}.c{text-align:center}.cp{font-size:10px;color:#555}
+   table{width:100%;border-collapse:collapse}.emp td{padding:2px 0}
+   .det{margin-top:4px}.det th{border-bottom:1px solid #333;text-align:left;padding:2px 3px;font-size:10px}.det td{padding:2px 3px}
+   .sec td{background:#eee;font-weight:bold;font-size:10px}.tot td{border-top:1px solid #999;font-weight:bold}
+   .neto td{border-top:2px solid #111;font-weight:bold;font-size:13px;padding-top:4px}
+   .letras{margin-top:6px}.pie{margin-top:auto;font-size:10px}.firmas{display:flex;justify-content:space-around;margin-top:22px;text-align:center;font-size:10px}`;
+  const paginas = emps.map(e=>`<div class="pag">${reciboHtml(e,mes,cfg,'ORIGINAL (empleador)')}${reciboHtml(e,mes,cfg,'DUPLICADO (empleado)')}</div>`).join('');
+  const w = window.open('', '_blank');
+  if(!w){ alert('El navegador bloqueó la ventana. Permití las ventanas emergentes para este sitio.'); return; }
+  w.document.write(`<!doctype html><html><head><meta charset="utf-8"><title>Recibos ${mes.slice(0,7)}</title><style>${css}</style></head><body>${paginas}<script>setTimeout(function(){window.print()},400)<\/script></body></html>`);
+  w.document.close();
+}
+
 /* Recibo: se completa a mano. Cash = Total mes - Adelantos - Recibo. */
 async function guardarReciboLiquidacion(empleadoId, valorStr){
   const recibo = Number(valorStr) || 0;
