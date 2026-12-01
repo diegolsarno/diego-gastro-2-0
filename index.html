@@ -5358,12 +5358,20 @@ async function guardarEventual(empleadoId, campo, valorStr){
 /* ---------- RRHH: Liquidación mensual ---------- */
 function totalMesAnteriorEmpleado(empleadoId, mes){
   const previas = data.rrhhLiquidaciones.filter(l=>l.empleadoId===empleadoId && l.mes < mes).sort((a,b)=> a.mes.localeCompare(b.mes));
-  if(previas.length>0) return previas[previas.length-1].totalMes;
+  if(previas.length>0){
+    /* El punto de partida es el sueldo del mes anterior SIN extras (horas extra, feriados, ausencias, plus vacacional):
+       total = base*(1 + hs/240 + fer/26 - aus/30) + plus  ->  base = (total - plus) / (1 + hs/240 + fer/26 - aus/30) */
+    const ult = previas[previas.length-1];
+    const ev = data.rrhhEventuales.find(v=>v.empleadoId===empleadoId && v.mes===ult.mes);
+    if(!ev) return ult.totalMes;
+    const factor = 1 + (ev.horasExtra||0)/240 + (ev.feriados||0)/26 - (ev.ausencias||0)/30;
+    return factor>0 ? (ult.totalMes - (ev.plusVacacional||0)) / factor : ult.totalMes;
+  }
   const emp = data.empleados.find(e=>e.id===empleadoId);
   return emp ? emp.sueldoIngreso : 0;
 }
 /* Calculo de la liquidacion (igual que la planilla de sueldos):
-   base = mes anterior + IPC + aumento
+   base = sueldo del mes anterior (sin extras) + IPC + aumento
    horas extra = base/30/8 x horas ; feriados = base/26 x cantidad ; ausencias = base/30 x dias */
 function calcLiq(empleadoId, mes){
   const ev = data.rrhhEventuales.find(v=>v.empleadoId===empleadoId && v.mes===mes) || {horasExtra:0,feriados:0,ausencias:0,plusVacacional:0,adelantos:0};
