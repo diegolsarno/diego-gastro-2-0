@@ -817,7 +817,7 @@
     <div class="panel">
       <div class="panel-head">
         <h2>Ventas diarias <span class="badge-count" id="countVentas">0</span></h2>
-        <div class="filters"><select id="filtroVentasMes"></select> <button class="btn secondary small" onclick="abrirExportarPDF('ventas')">Exportar</button> <button class="btn" id="btnAddCajaDiaria">+ Agregar caja diaria</button> </div>
+        <div class="filters"><select id="filtroVentasMes"></select> <button class="btn secondary small" onclick="abrirExportarPDF('ventas')">Exportar</button> <button class="btn" id="btnAddCajaDiaria">+ Agregar caja diaria</button> <button class="btn secondary" id="btnAddEvento" onclick="abrirEventos('')">Eventos</button> </div>
       </div>
       <div class="table-scroll">
       <table>
@@ -1489,6 +1489,22 @@
   </div>
 </div>
 
+<!-- MODAL EVENTOS (suman al Total día) -->
+<div class="overlay" id="modalEvento">
+  <div class="modal">
+    <h3>Eventos</h3>
+    <div class="hint" style="margin:-6px 0 10px;">El monto se suma al Total día de la fecha elegida.</div>
+    <div class="field"><label>Fecha</label><input id="eventoFecha" type="date" onchange="renderEventoLista()"></div>
+    <div class="field"><label>Monto</label><input id="eventoMonto" type="number" step="0.01" min="0" placeholder="0"></div>
+    <div class="field"><label>Observaciones</label><textarea id="eventoObs" rows="3" maxlength="500" placeholder="Ej: cumpleaños 40 personas, salón + menú" style="width:100%; box-sizing:border-box; background:var(--panel2); border:1px solid var(--border); color:var(--text); padding:8px 10px; border-radius:7px; font-size:13px; font-family:inherit; resize:vertical;"></textarea></div>
+    <div id="eventoLista" style="margin-top:10px;"></div>
+    <div class="modal-actions">
+      <button class="btn secondary" onclick="closeModal('modalEvento')">Cerrar</button>
+      <button class="btn" id="btnGuardarEvento" onclick="guardarEvento()">Guardar evento</button>
+    </div>
+  </div>
+</div>
+
 <!-- MODAL CONFIRMAR ELIMINAR CAJA DIARIA -->
 <div class="overlay" id="modalEliminarCaja">
   <div class="modal">
@@ -1662,7 +1678,7 @@ if(supa){
 let data = {
   insumos:[], recetas:[], menu:[],
   proveedores:[], familias:[], precioHistorico:[], preciosViandas3T:[],
-  gastos:[], ventasDiarias:[], comparativasHist:[], cajaMovimientos:[],
+  gastos:[], ventasDiarias:[], eventosCaja:[], comparativasHist:[], cajaMovimientos:[],
   egresosSaldosIniciales:{},
   empleados:[], rrhhParametrosMes:[], rrhhEventuales:[], rrhhLiquidaciones:[], rrhhLiquidacionesFinales:[],
 };
@@ -2011,7 +2027,7 @@ async function loadAll(){
 
     /* --- Nuevas tablas (Administracion / Parametros). Se cargan de forma tolerante
        a errores para no romper el resto de la app si alguna tabla todavia no existe. --- */
-    const [proveedoresD, familiasD, precioHistD, gastosD, ventasD, cajaD, egresosSaldosD, preciosV3TD, comparativasHistD] = await Promise.all([
+    const [proveedoresD, familiasD, precioHistD, gastosD, ventasD, cajaD, egresosSaldosD, preciosV3TD, comparativasHistD, eventosD] = await Promise.all([
       safeQuery(supa.from('proveedores').select('*').order('nombre'), 'proveedores'),
       safeQuery(supa.from('familias').select('*').order('nombre'), 'familias'),
       safeQuery(supa.from('precio_historico').select('*, insumos(nombre), proveedores(nombre)').eq('proyecto_id', pid).order('mes'), 'precio_historico'),
@@ -2021,6 +2037,7 @@ async function loadAll(){
       safeQuery(supa.from('egresos_saldos_iniciales').select('*').eq('proyecto_id', pid), 'egresos_saldos_iniciales'),
       safeQuery(supa.from('precios_viandas_3t').select('*').eq('proyecto_id', pid).order('mes'), 'precios_viandas_3t'),
       safeQuery(supa.from('comparativas_historico').select('*').eq('proyecto_id', pid).order('fecha'), 'comparativas_historico'),
+      safeQuery(supa.from('eventos_caja').select('*').eq('proyecto_id', pid).order('created_at'), 'eventos_caja'),
     ]);
 
     /* Proveedores ficticios del proyecto Demo (ids dede0000-...): solo se ven dentro del Demo y no se mezclan con los locales reales. */
@@ -2057,6 +2074,10 @@ async function loadAll(){
       total:Number(v.total)||0,
       impuestosMp:Number(v.impuestos_mp)||0, impuestosBco:Number(v.impuestos_bco)||0,
     }));
+    /* Eventos: montos que se suman al Total día de su fecha (sin rubro propio) */
+    data.eventosCaja = eventosD.map(e=>({id:e.id, fecha:e.fecha, monto:Number(e.monto)||0, obs:e.observaciones||''}));
+    { const evPorFecha = {}; data.eventosCaja.forEach(e=>{ evPorFecha[e.fecha] = (evPorFecha[e.fecha]||0) + e.monto; });
+      data.ventasDiarias.forEach(v=>{ v.eventos = evPorFecha[v.fecha] || 0; }); }
     /* Historial cargado aparte (sábados y domingos viejos): solo alimenta las Comparativas, no toca EERR ni totales */
     data.comparativasHist = comparativasHistD.map(h=>{
       const kiosco = Number(h.kiosco)||0, parrilla = Number(h.parrilla)||0, rest = Number(h.restaurante)||0, viandas = Number(h.viandas)||0, t3 = Number(h.terceros)||0;
@@ -2917,7 +2938,7 @@ function renderVentasCaja(){
   const mesesDisponibles = Array.from(new Set(vd.map(v=>monthKey(v.fecha)))).filter(Boolean);
   if(!mesesDisponibles.includes(mesActualV)) mesesDisponibles.push(mesActualV);
   mesesDisponibles.sort().reverse();
-  if(!filtroVentasMesManual || !mesesDisponibles.includes(filtroVentasMesVal)){ filtroVentasMesVal = mesActualV; } const selMes = document.getElementById('filtroVentasMes'); selMes.innerHTML = '<option value="__ANIO__">Acumulado año</option>' + mesesDisponibles.map(m=>`<option value="${m}">${fmtMes(m+'-01')}</option>`).join(''); selMes.value = filtroVentasMesVal; const vdMes = filtroVentasMesVal==='__ANIO__' ? vd : vd.filter(v=> monthKey(v.fecha)===filtroVentasMesVal); const totalVentas = vdMes.reduce((s,v)=> s + v.total + v.kioscoEfectivo+v.kioscoBco+v.kioscoMp + (v.chiringoEfectivo||0)+(v.chiringoMp||0) + v.viandasTotal + v.terceirosTotal + v.parrillaEfectivo + v.parrillaMp, 0);
+  if(!filtroVentasMesManual || !mesesDisponibles.includes(filtroVentasMesVal)){ filtroVentasMesVal = mesActualV; } const selMes = document.getElementById('filtroVentasMes'); selMes.innerHTML = '<option value="__ANIO__">Acumulado año</option>' + mesesDisponibles.map(m=>`<option value="${m}">${fmtMes(m+'-01')}</option>`).join(''); selMes.value = filtroVentasMesVal; const vdMes = filtroVentasMesVal==='__ANIO__' ? vd : vd.filter(v=> monthKey(v.fecha)===filtroVentasMesVal); const totalVentas = vdMes.reduce((s,v)=> s + v.total + v.kioscoEfectivo+v.kioscoBco+v.kioscoMp + (v.chiringoEfectivo||0)+(v.chiringoMp||0) + v.viandasTotal + v.terceirosTotal + v.parrillaEfectivo + v.parrillaMp + (v.eventos||0), 0);
   const promedioDiario = vdMes.length>0 ? totalVentas/vdMes.length : 0;
   const totalViandas = vdMes.reduce((s,v)=>s+v.viandasTotal,0);
   const total3ros = vdMes.reduce((s,v)=>s+v.terceirosTotal,0);
@@ -2938,13 +2959,15 @@ function renderVentasCaja(){
       const kioscoTotal = v.kioscoEfectivo+v.kioscoBco+v.kioscoMp;
       const chiringoTotal = (v.chiringoEfectivo||0)+(v.chiringoMp||0);
       const parrillaTotal = v.parrillaEfectivo+v.parrillaMp;
-      const totalDia = v.total + kioscoTotal + chiringoTotal + v.viandasTotal + v.terceirosTotal + parrillaTotal;
+      const totalDia = v.total + kioscoTotal + chiringoTotal + v.viandasTotal + v.terceirosTotal + parrillaTotal + (v.eventos||0);
+      const evTitulo = v.eventos ? eventosDeFecha(v.fecha).map(e=>fmt(e.monto) + (e.obs ? ': ' + e.obs : '')).join('\n') : '';
+      const evMarca = v.eventos ? ` <span title="${escapeHtml('Incluye eventos ('+fmt(v.eventos)+')\n'+evTitulo)}" onclick="abrirEventos('${v.fecha}')" style="cursor:pointer;">🎉</span>` : '';
       const claseFila = monthKey(v.fecha)!==mesActualV ? ' class="fila-mes-anterior"' : '';
       return `<tr${claseFila}>
         <td class="fecha-hover" data-caja-id="${v.id}" style="cursor:default;">${fmtDate(v.fecha)}</td><td>${fmt(v.total)}</td><td>${fmt(kioscoTotal)}</td><td>${fmt(chiringoTotal)}</td>
         <td><input type="number" step="1" min="0" class="caja-impuesto-input" style="width:64px;" value="${v.viandasCantidad || ''}" placeholder="0" onchange="guardarCantidadCaja('${v.id}','viandas', this.value)"> <span>${fmt(v.viandasTotal)}</span></td>
         <td><input type="number" step="1" min="0" class="caja-impuesto-input" style="width:64px;" value="${v.terceirosCantidad || ''}" placeholder="0" onchange="guardarCantidadCaja('${v.id}','terceros', this.value)"> <span>${fmt(v.terceirosTotal)}</span></td>
-        <td>${fmt(parrillaTotal)}</td><td><b>${fmt(totalDia)}</b></td>
+        <td>${fmt(parrillaTotal)}</td><td><b>${fmt(totalDia)}</b>${evMarca}</td>
         <td><input type="number" step="0.01" class="caja-impuesto-input" value="${v.impuestosMp || ''}" placeholder="0" onchange="guardarImpuestoCaja('${v.id}','impuestos_mp', this.value)"></td>
         <td><input type="number" step="0.01" class="caja-impuesto-input" value="${v.impuestosBco || ''}" placeholder="0" onchange="guardarImpuestoCaja('${v.id}','impuestos_bco', this.value)"></td>
         <td class="actions"><button class="icon-trash-btn" title="Eliminar caja" onclick="abrirModalEliminarCaja('${v.id}')">${TRASH_ICON_SVG}</button></td></tr>`;
@@ -2963,6 +2986,7 @@ const VENTAS_FORMAS_PAGO = ['Efectivo', 'Banco', 'MP'];
 const VENTAS_OTROS = [
   {key:'viandas', label:'Viandas', get:v=>v.viandasTotal},
   {key:'terceros', label:'3ros Tiempos', get:v=>v.terceirosTotal},
+  {key:'eventos', label:'Eventos', get:v=>v.eventos||0},
   {key:'impuestosMp', label:'Impuestos MP', get:v=>v.impuestosMp},
   {key:'impuestosBco', label:'Impuestos TC', get:v=>v.impuestosBco},
 ];
@@ -3062,7 +3086,7 @@ function renderTotales(){
         viandasTotal:0, viandasCantidad:0, terceirosTotal:0, terceirosCantidad:0,
         kioscoEfectivo:0, kioscoBco:0, kioscoMp:0,
         chiringoEfectivo:0, chiringoMp:0,
-        parrillaEfectivo:0, parrillaMp:0,
+        parrillaEfectivo:0, parrillaMp:0, eventos:0,
       });
     }
     const m = meses.get(key);
@@ -3071,7 +3095,7 @@ function renderTotales(){
     m.terceirosTotal += v.terceirosTotal; m.terceirosCantidad += v.terceirosCantidad;
     m.kioscoEfectivo += v.kioscoEfectivo; m.kioscoBco += v.kioscoBco; m.kioscoMp += v.kioscoMp;
     m.chiringoEfectivo += (v.chiringoEfectivo||0); m.chiringoMp += (v.chiringoMp||0);
-    m.parrillaEfectivo += v.parrillaEfectivo; m.parrillaMp += v.parrillaMp;
+    m.parrillaEfectivo += v.parrillaEfectivo; m.parrillaMp += v.parrillaMp; m.eventos += (v.eventos||0);
   });
 
   const keysOrdenadas = [...meses.keys()].sort();
@@ -3085,7 +3109,7 @@ function renderTotales(){
     const kioscoTotal = m.kioscoEfectivo + m.kioscoBco + m.kioscoMp;
     const chiringoTotal = m.chiringoEfectivo + m.chiringoMp;
     const parrillaTotal = m.parrillaEfectivo + m.parrillaMp;
-    const totalMes = restTotal + m.viandasTotal + m.terceirosTotal + kioscoTotal + chiringoTotal + parrillaTotal;
+    const totalMes = restTotal + m.viandasTotal + m.terceirosTotal + kioscoTotal + chiringoTotal + parrillaTotal + m.eventos;
 
     totalGeneral.rest += restTotal; totalGeneral.viandas += m.viandasTotal; totalGeneral.terceros += m.terceirosTotal;
     totalGeneral.kiosco += kioscoTotal; totalGeneral.chiringo += chiringoTotal; totalGeneral.parrilla += parrillaTotal;
@@ -3272,6 +3296,60 @@ document.getElementById('cmpMes').addEventListener('change', e=>{ cmpMesVal = e.
   });
   window.addEventListener('scroll', ocultar, true);
 })();
+
+/* ---------- Eventos (suman al Total día, sin rubro propio) ---------- */
+function eventosDeFecha(f){ return (data.eventosCaja||[]).filter(e=>e.fecha===f); }
+function hoyLocalISO(){ const d=new Date(); return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
+function renderEventoLista(){
+  const f = document.getElementById('eventoFecha').value;
+  const lista = f ? eventosDeFecha(f) : [];
+  document.getElementById('eventoLista').innerHTML = lista.length
+    ? `<div class="field-group-label">Eventos cargados ese día</div>` + lista.map(e=>`<div style="display:flex; gap:8px; align-items:flex-start; padding:6px 0; border-bottom:1px solid var(--border);"><div style="flex:1;"><b>${fmt(e.monto)}</b><div class="hint" style="margin:2px 0 0;">${e.obs ? escapeHtml(e.obs) : '<i>sin observaciones</i>'}</div></div><button class="icon-trash-btn" title="Eliminar evento" onclick="eliminarEvento('${e.id}')">${TRASH_ICON_SVG}</button></div>`).join('')
+    : '';
+}
+function abrirEventos(fecha){
+  document.getElementById('eventoFecha').value = fecha || hoyLocalISO();
+  document.getElementById('eventoMonto').value = '';
+  document.getElementById('eventoObs').value = '';
+  renderEventoLista();
+  openModal('modalEvento');
+}
+async function guardarEvento(){
+  const fecha = document.getElementById('eventoFecha').value;
+  const monto = Number(document.getElementById('eventoMonto').value) || 0;
+  const obs = document.getElementById('eventoObs').value.trim();
+  if(!fecha){ alert('Elegí una fecha.'); return; }
+  if(monto<=0){ alert('Ingresá el monto del evento.'); return; }
+  const btn = document.getElementById('btnGuardarEvento'); btn.disabled = true;
+  try{
+    /* si ese día todavía no tiene caja, se crea vacía para que el evento tenga su fila */
+    if(!fechaVentaExiste(fecha)){
+      const {error:e0} = await supa.from('ventas_diarias').insert({
+        fecha, restaurante_efectivo:0, restaurante_bco:0, restaurante_mp:0, kiosco_efectivo:0, kiosco_bco:0, kiosco_mp:0,
+        chiringo_efectivo:0, chiringo_mp:0, parrilla_efectivo:0, parrilla_mp:0,
+        viandas_cantidad:0, viandas_total:0, terceros_cantidad:0, terceros_total:0, total:0, proyecto_id: currentProyecto.id });
+      if(e0) throw e0;
+    }
+    const {error} = await supa.from('eventos_caja').insert({fecha, monto, observaciones: obs, proyecto_id: currentProyecto.id});
+    if(error) throw error;
+    await loadAll();
+    document.getElementById('eventoMonto').value = '';
+    document.getElementById('eventoObs').value = '';
+    renderEventoLista();
+  }catch(e){
+    alert('Error guardando el evento: ' + e.message + (/eventos_caja/.test(e.message) ? ' (falta crear la tabla eventos_caja en la base)' : ''));
+  }finally{ btn.disabled = false; }
+}
+async function eliminarEvento(id){
+  const e = (data.eventosCaja||[]).find(x=>x.id===id); if(!e) return;
+  if(!confirm('¿Eliminar el evento de ' + fmt(e.monto) + ' del ' + fmtDate(e.fecha) + '?')) return;
+  try{
+    const {error} = await supa.from('eventos_caja').delete().eq('id', id);
+    if(error) throw error;
+    await loadAll();
+    renderEventoLista();
+  }catch(err){ alert('Error eliminando el evento: ' + err.message); }
+}
 
 /* ---------- Modal: Agregar caja diaria ---------- */
 function fechaVentaExiste(fecha){
@@ -3504,7 +3582,7 @@ function exportarPDFTotales(mesDesde, mesHasta){
         viandasTotal:0, viandasCantidad:0, terceirosTotal:0, terceirosCantidad:0,
         kioscoEfectivo:0, kioscoBco:0, kioscoMp:0,
         chiringoEfectivo:0, chiringoMp:0,
-        parrillaEfectivo:0, parrillaMp:0,
+        parrillaEfectivo:0, parrillaMp:0, eventos:0,
       });
     }
     const m = meses.get(key);
@@ -3513,7 +3591,7 @@ function exportarPDFTotales(mesDesde, mesHasta){
     m.terceirosTotal += v.terceirosTotal; m.terceirosCantidad += v.terceirosCantidad;
     m.kioscoEfectivo += v.kioscoEfectivo; m.kioscoBco += v.kioscoBco; m.kioscoMp += v.kioscoMp;
     m.chiringoEfectivo += (v.chiringoEfectivo||0); m.chiringoMp += (v.chiringoMp||0);
-    m.parrillaEfectivo += v.parrillaEfectivo; m.parrillaMp += v.parrillaMp;
+    m.parrillaEfectivo += v.parrillaEfectivo; m.parrillaMp += v.parrillaMp; m.eventos += (v.eventos||0);
   });
   const keysOrdenadas = [...meses.keys()].sort();
   const columnas = ['Mes','Rest. Total','Rest. Efectivo','Rest. Banco','Rest. MP','Viandas Total','Viandas Cant.','3ros Total','3ros Cant.','Kiosco Total','Kiosco Efectivo','Kiosco Banco','Kiosco MP','Plaza Total','Plaza Efectivo','Plaza MP','Parrilla Total','Parrilla Efectivo','Parrilla MP','Total mes'];
@@ -3524,7 +3602,7 @@ function exportarPDFTotales(mesDesde, mesHasta){
     const kioscoTotal = m.kioscoEfectivo + m.kioscoBco + m.kioscoMp;
     const chiringoTotal = m.chiringoEfectivo + m.chiringoMp;
     const parrillaTotal = m.parrillaEfectivo + m.parrillaMp;
-    const totalMes = restTotal + m.viandasTotal + m.terceirosTotal + kioscoTotal + chiringoTotal + parrillaTotal;
+    const totalMes = restTotal + m.viandasTotal + m.terceirosTotal + kioscoTotal + chiringoTotal + parrillaTotal + m.eventos;
     tot.rest+=restTotal; tot.restEf+=m.restEfectivo; tot.restBco+=m.restBco; tot.restMp+=m.restMp;
     tot.via+=m.viandasTotal; tot.viaCant+=m.viandasCantidad; tot.ter+=m.terceirosTotal; tot.terCant+=m.terceirosCantidad;
     tot.kio+=kioscoTotal; tot.kioEf+=m.kioscoEfectivo; tot.kioBco+=m.kioscoBco; tot.kioMp+=m.kioscoMp;
@@ -3947,7 +4025,7 @@ function eerrVentasPorMes(){
     const kioscoTotal = v.kioscoEfectivo + v.kioscoBco + v.kioscoMp;
     const chiringoTotal = (v.chiringoEfectivo||0) + (v.chiringoMp||0);
     const parrillaTotal = v.parrillaEfectivo + v.parrillaMp;
-    map[k].ventas += restTotal + kioscoTotal + chiringoTotal + parrillaTotal;
+    map[k].ventas += restTotal + kioscoTotal + chiringoTotal + parrillaTotal + (v.eventos||0);
     map[k].viandas += v.viandasTotal;
     map[k].terceros += v.terceirosTotal;
   });
