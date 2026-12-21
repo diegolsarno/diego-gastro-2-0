@@ -1043,8 +1043,8 @@
           <label style="display:flex; align-items:center; gap:4px; font-size:12.5px;">Aumento % <input id="rrhhLiqAumento" type="number" step="0.01" style="width:70px;"></label>
           <button class="btn secondary small" id="btnGuardarParametrosMes">Guardar parámetros</button>
           <button class="btn" id="btnCalcularLiquidacion">Calcular mes</button>
-          <button class="btn secondary small" onclick="abrirConfigRecibo()" title="Datos del empleador y porcentajes de descuentos">⚙ Datos del recibo</button>
-          <button class="btn secondary small" onclick="generarRecibos(null)" title="Genera los recibos de todos los empleados del mes">🧾 Recibos del mes</button>
+          <button class="btn secondary small btn-recibos-liq" onclick="abrirConfigRecibo()" title="Datos del empleador y porcentajes de descuentos">⚙ Datos del recibo</button>
+          <button class="btn secondary small btn-recibos-liq" onclick="generarRecibos(null)" title="Genera los recibos de todos los empleados del mes">🧾 Recibos del mes</button>
         </div>
       </div>
       <div class="table-scroll">
@@ -4049,11 +4049,12 @@ function eerrGastosPorMes(){
      estas familias, esa familia se respeta tal cual y no se suma de nuevo (evita duplicar). */
   const EERR_LABORAL_DESDE = '2026-10';
   const manual = {};
-  Object.keys(map).forEach(k=>{ manual[k] = {}; ['SUELDOS','ADELANTOS','HORAS EXTRA'].forEach(f=>{ if(map[k][f]) manual[k][f] = true; }); });
+  Object.keys(map).forEach(k=>{ manual[k] = {}; ['SUELDOS','ADELANTOS','HORAS EXTRA','AGUINALDO'].forEach(f=>{ if(map[k][f]) manual[k][f] = true; }); });
   const sumar = (k, fam, v)=>{ if(!v || (manual[k] && manual[k][fam])) return; if(!map[k]) map[k] = {}; map[k][fam] = (map[k][fam]||0) + v; };
   (data.rrhhLiquidaciones||[]).forEach(l=>{
     const k = monthKey(l.mes); if(!k) return;
     const total = l.totalMes||0;
+    if(esSAC(l.mes)){ sumar(k,'AGUINALDO',total); return; }
     if(k < EERR_LABORAL_DESDE){ sumar(k,'SUELDOS',total); return; }
     const c = calcLiq(l.empleadoId, l.mes);
     const adel = (c.ev && c.ev.adelantos) || 0, he = c.he || 0;
@@ -5435,7 +5436,7 @@ async function guardarEventual(empleadoId, campo, valorStr){
 
 /* ---------- RRHH: Liquidación mensual ---------- */
 function totalMesAnteriorEmpleado(empleadoId, mes){
-  const previas = data.rrhhLiquidaciones.filter(l=>l.empleadoId===empleadoId && l.mes < mes).sort((a,b)=> a.mes.localeCompare(b.mes));
+  const previas = data.rrhhLiquidaciones.filter(l=>l.empleadoId===empleadoId && l.mes < mes && !esSAC(l.mes)).sort((a,b)=> a.mes.localeCompare(b.mes));
   if(previas.length>0){
     /* El punto de partida es el sueldo del mes anterior SIN extras (horas extra, feriados, ausencias, plus vacacional):
        total = base*(1 + hs/240 + fer/26 - aus/30) + plus  ->  base = (total - plus) / (1 + hs/240 + fer/26 - aus/30) */
@@ -5461,6 +5462,12 @@ function calcLiq(empleadoId, mes){
   const plus = ev.plusVacacional||0;
   return {ev, ant, ipcM, aumM, base, he, fer, aus, plus, total: base + he + fer - aus + plus};
 }
+/* SAC (aguinaldo): filas especiales de la Liquidación. Se guardan con día 15 (1er SAC = junio, 2do SAC = diciembre)
+   para no mezclarse con los meses comunes (día 01), no entran en la cadena de sueldos y van a la línea AGUINALDO del EERR. */
+function esSAC(mes){ return !!mes && String(mes).slice(8,10)==='15'; }
+function sacLabel(mes){ return (String(mes).slice(5,7)==='06' ? '1er' : '2do') + ' SAC ' + String(mes).slice(0,4); }
+function labelMesLiq(m){ return esSAC(m) ? sacLabel(m) : fmtMes(m+'-01'); }
+const SAC_THEAD = '<tr><th>Apellido</th><th>Nombre</th><th>Monto SAC</th><th>Recibo</th><th>Redondeo</th><th>Cash</th><th>Pagado</th></tr>';
 let filtroRrhhLiqMesVal = '';
 function renderRrhhLiquidacion(){
   const mesActual = mesActualStr();
@@ -5468,10 +5475,19 @@ function renderRrhhLiquidacion(){
   mesesSet.add(mesActual);
   { const h = new Date(); for(let i=1;i<=3;i++){ const d = new Date(h.getFullYear(), h.getMonth()-i, 1); mesesSet.add(d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-01'); } }
   const meses = Array.from(mesesSet).sort().reverse();
+  { const y = new Date().getFullYear(); [y-1, y].forEach(a=>{ [a+'-06-15', a+'-12-15'].forEach(k=>{ if(!meses.includes(k)) meses.push(k); }); }); meses.sort().reverse(); }
   if(!filtroRrhhLiqMesVal || !meses.includes(filtroRrhhLiqMesVal)) filtroRrhhLiqMesVal = mesActual;
   const sel = document.getElementById('filtroRrhhLiqMes');
   sel.innerHTML = meses.map(m=>`<option value="${m}">${fmtMes(m+'-01')}</option>`).join('');
+  sel.innerHTML = meses.map(m=>`<option value="${m}">${labelMesLiq(m)}</option>`).join('');
   sel.value = filtroRrhhLiqMesVal;
+  const sac = esSAC(filtroRrhhLiqMesVal);
+  const theadEl = document.querySelector('#view-rrhhliquidacion thead');
+  if(!window.__liqTheadNormal) window.__liqTheadNormal = theadEl.innerHTML;
+  theadEl.innerHTML = sac ? SAC_THEAD : window.__liqTheadNormal;
+  ['rrhhLiqIpc','rrhhLiqAumento'].forEach(id=>{ const l = document.getElementById(id).closest('label'); if(l) l.style.display = sac ? 'none' : ''; });
+  ['btnGuardarParametrosMes','btnCalcularLiquidacion'].forEach(id=>{ document.getElementById(id).style.display = sac ? 'none' : ''; });
+  document.querySelectorAll('.btn-recibos-liq').forEach(b=>{ b.style.display = sac ? 'none' : ''; });
 
   const param = data.rrhhParametrosMes.find(p=>p.mes===filtroRrhhLiqMesVal);
   document.getElementById('rrhhLiqIpc').value = param ? Number((param.ipcRate*100).toFixed(3)) : '';
@@ -5482,6 +5498,24 @@ function renderRrhhLiquidacion(){
   const tfootL = document.getElementById('tfootRrhhLiquidacion');
   if(empleadosActivos.length===0){ tbody.innerHTML=''; tfootL.innerHTML=''; document.getElementById('emptyRrhhLiquidacion').style.display='block'; return; }
   document.getElementById('emptyRrhhLiquidacion').style.display='none';
+  if(sac){
+    const ts = {sac:0, recibo:0, red:0, cash:0, pag:0};
+    tbody.innerHTML = empleadosActivos.map(e=>{
+      const st = data.rrhhLiquidaciones.find(l=>l.empleadoId===e.id && l.mes===filtroRrhhLiqMesVal);
+      const tot = st ? st.totalMes : 0, rec = st ? st.recibo : 0, red = st ? (st.redondeo||0) : 0, cash = tot - rec + red;
+      ts.sac+=tot; ts.recibo+=rec; ts.red+=red; ts.cash+=cash; if(st && st.pagado) ts.pag++;
+      return `<tr>
+        <td>${escapeHtml(e.apellido)}</td><td>${escapeHtml(e.nombre)}</td>
+        <td><input type="number" step="0.01" class="caja-impuesto-input" value="${tot||''}" placeholder="0" title="Monto del SAC de este empleado (se completa a mano)" onchange="guardarSacLiquidacion('${e.id}', this.value)"></td>
+        <td><input type="number" step="0.01" class="caja-impuesto-input" value="${rec||''}" placeholder="0" onchange="guardarReciboLiquidacion('${e.id}', this.value)"></td>
+        <td><input type="number" step="0.01" class="caja-impuesto-input" value="${red||''}" placeholder="0" onchange="guardarRedondeoLiquidacion('${e.id}', this.value)"></td>
+        <td><b>${fmt(cash)}</b></td>
+        <td>${st ? `<input type="checkbox" ${st.pagado?'checked':''} onchange="toggleLiquidacionPagada('${st.id}', this.checked)">` : '<span class="muted">sin cargar</span>'}</td>
+      </tr>`;
+    }).join('');
+    tfootL.innerHTML = `<tr style="font-weight:800; border-top:2px solid var(--border); background:var(--panel2);"><td colspan="2">TOTAL</td><td>${fmt(ts.sac)}</td><td>${fmt(ts.recibo)}</td><td>${fmt(ts.red)}</td><td>${fmt(ts.cash)}</td><td>${ts.pag}/${empleadosActivos.length}</td></tr>`;
+    return;
+  }
   const ipcRate = param ? param.ipcRate : 0;
   const aumentoRate = param ? param.aumentoRate : 0;
   const tl = {ant:0, ipc:0, aum:0, he:0, fer:0, aus:0, total:0, adel:0, recibo:0, red:0, cash:0, pag:0};
@@ -5675,11 +5709,27 @@ function generarRecibos(empleadoId){
 }
 
 /* Recibo: se completa a mano. Cash = Total mes - Adelantos - Recibo. */
+async function guardarSacLiquidacion(empleadoId, valorStr){
+  const monto = Number(valorStr) || 0;
+  try{
+    const mes = filtroRrhhLiqMesVal;
+    const existing = data.rrhhLiquidaciones.find(l=>l.empleadoId===empleadoId && l.mes===mes);
+    if(existing){
+      const cash = monto - existing.recibo + (existing.redondeo||0);
+      const {error} = await supa.from('rrhh_liquidaciones').update({total_mes:monto, cash}).eq('id', existing.id);
+      if(error) throw error;
+    }else{
+      const {error} = await supa.from('rrhh_liquidaciones').insert({empleado_id:empleadoId, mes, proyecto_id:currentProyecto.id, total_mes:monto, recibo:0, cash:monto});
+      if(error) throw error;
+    }
+    await loadAll();
+  }catch(e){ alert('Error guardando el SAC: ' + e.message); }
+}
 async function guardarReciboLiquidacion(empleadoId, valorStr){
   const recibo = Number(valorStr) || 0;
   try{
     const mes = filtroRrhhLiqMesVal;
-    const cl = calcLiq(empleadoId, mes), ev = cl.ev;
+    const cl = esSAC(mes) ? {ev:{adelantos:0}, total:0} : calcLiq(empleadoId, mes), ev = cl.ev;
     const existing = data.rrhhLiquidaciones.find(l=>l.empleadoId===empleadoId && l.mes===mes);
     const totalMes = existing ? existing.totalMes : cl.total;
     const cash = totalMes - (ev.adelantos||0) - recibo + (existing ? (existing.redondeo||0) : 0);
@@ -5699,7 +5749,7 @@ async function guardarRedondeoLiquidacion(empleadoId, valorStr){
   try{
     const mes = filtroRrhhLiqMesVal;
     const existing = data.rrhhLiquidaciones.find(l=>l.empleadoId===empleadoId && l.mes===mes);
-    const cl = calcLiq(empleadoId, mes), ev = cl.ev;
+    const cl = esSAC(mes) ? {ev:{adelantos:0}, total:0} : calcLiq(empleadoId, mes), ev = cl.ev;
     if(!existing){
       /* si el mes todavia no estaba calculado para este empleado, se calcula y se guarda junto con el redondeo */
       const cash = cl.total - (ev.adelantos||0) + redondeo;
@@ -5728,7 +5778,7 @@ function renderRrhhAumentos(){
   if(empleados.length===0){ tbody.innerHTML=''; document.getElementById('emptyRrhhAumentos').style.display='block'; return; }
   document.getElementById('emptyRrhhAumentos').style.display='none';
   tbody.innerHTML = empleados.map(e=>{
-    const liqs = data.rrhhLiquidaciones.filter(l=>l.empleadoId===e.id).sort((a,b)=>a.mes.localeCompare(b.mes));
+    const liqs = data.rrhhLiquidaciones.filter(l=>l.empleadoId===e.id && !esSAC(l.mes)).sort((a,b)=>a.mes.localeCompare(b.mes));
     const sueldoActual = liqs.length>0 ? liqs[liqs.length-1].totalMes : e.sueldoIngreso;
     const pctIncremento = e.sueldoIngreso>0 ? (sueldoActual/e.sueldoIngreso - 1) : 0;
     const mesIngreso = e.fechaIngreso ? monthKey(e.fechaIngreso) : null;
@@ -5751,7 +5801,7 @@ function renderRrhhHistorico(){
   const emptyEl = document.getElementById('emptyRrhhHistorico');
   if(meses.length===0){ thead.innerHTML=''; tbody.innerHTML=''; emptyEl.style.display='block'; return; }
   emptyEl.style.display='none';
-  thead.innerHTML = `<tr><th>Empleado</th>${meses.map(m=>`<th>${fmtMes(m+'-01')}</th>`).join('')}</tr>`;
+  thead.innerHTML = `<tr><th>Empleado</th>${meses.map(m=>`<th>${labelMesLiq(m)}</th>`).join('')}</tr>`;
   const empleadosConDatos = data.empleados.filter(e=> liqs2026.some(l=>l.empleadoId===e.id))
     .slice().sort((a,b)=>(a.apellido||'').localeCompare(b.apellido||''));
   tbody.innerHTML = empleadosConDatos.map(e=>{
@@ -5802,7 +5852,7 @@ function prellenarLiqFinalDesdeEmpleado(){
   if(!e) return;
   if(!document.getElementById('liqFinalFechaIngreso').value) document.getElementById('liqFinalFechaIngreso').value = e.fechaIngreso||'';
   if(!document.getElementById('liqFinalUltimoSueldo').value){
-    const liqs = data.rrhhLiquidaciones.filter(l=>l.empleadoId===id).sort((a,b)=>a.mes.localeCompare(b.mes));
+    const liqs = data.rrhhLiquidaciones.filter(l=>l.empleadoId===id && !esSAC(l.mes)).sort((a,b)=>a.mes.localeCompare(b.mes));
     const ultimo = liqs.length>0 ? liqs[liqs.length-1].totalMes : e.sueldoIngreso;
     document.getElementById('liqFinalUltimoSueldo').value = ultimo || '';
   }
